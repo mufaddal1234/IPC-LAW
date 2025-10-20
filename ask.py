@@ -1,51 +1,76 @@
 import chromadb
-from openai import OpenAI
+from groq import Groq
 from dotenv import load_dotenv
+import os
 
+# --- Load environment variables ---
 load_dotenv()
 
-# setting the environment
-
-DATA_PATH = r"data"
+# --- CONFIG ---
 CHROMA_PATH = r"chroma_db"
+MODEL_NAME = "llama-3.3-70b-versatile"  # or "llama-3.1-8b-instant" if limited
+client = Groq(api_key=os.getenv("GROQ_API_KEY"))
 
+# --- Connect to ChromaDB ---
 chroma_client = chromadb.PersistentClient(path=CHROMA_PATH)
+collection = chroma_client.get_or_create_collection(name="LAW-IPC")
 
-collection = chroma_client.get_or_create_collection(name="growing_vegetables")
+def ask(query: str) -> str:
+    """
+    Takes a user query (IPC section or law-related question),
+    retrieves relevant context from ChromaDB,
+    sends it to Groq LLM, and returns the legal response.
+    """
 
+    # Step 1: Query vector database
+    results = collection.query(query_texts=[query], n_results=3)
 
-user_query = input("What do you want to know about growing vegetables?\n\n")
+    if not results["documents"] or not results["documents"][0]:
+        return "⚠️ No relevant legal data found in database for that query."
 
-results = collection.query(
-    query_texts=[user_query],
-    n_results=4
-)
+    context_text = "\n\n".join(results["documents"][0])
 
-print(results['documents'])
-#print(results['metadatas'])
+    # Step 2: Build the prompt
+    system_prompt = f"""
+You are a professional Indian criminal lawyer.
+The user has asked about an IPC Section or law.
+Answer only using the information from the context below.
+Provide:
+1. Definition of the IPC section
+2. Detailed explanation
+3. A real or similar court case reference
+4. Judicial parameters considered
+5. Final outcome or sentence
 
-client = OpenAI()
+Use concise, formal legal language.
 
-system_prompt = """
-You are a helpful assistant. You answer questions about growing vegetables in Florida. 
-But you only answer based on knowledge I'm providing you. You don't use your internal 
-knowledge and you don't make thins up.
-If you don't know the answer, just say: I don't know
---------------------
-The data:
-"""+str(results['documents'])+"""
+Context:
+{context_text}
 """
 
-#print(system_prompt)
+    # Step 3: Get model response
+    try:
+        response = client.chat.completions.create(
+            model=MODEL_NAME,
+            messages=[
+                {"role": "system", "content": system_prompt},
+                {"role": "user", "content": query}
+            ],
+        )
 
-response = client.chat.completions.create(
-    model="gpt-4o",
-    messages = [
-        {"role":"system","content":system_prompt},
-        {"role":"user","content":user_query}    
-    ]
-)
+        return response.choices[0].message.content.strip()
 
-print("\n\n---------------------\n\n")
+    except Exception as e:
+        return f"❌ API request error: {e}"
 
-print(response.choices[0].message.content)
+
+# Optional: Command-line interface for manual testing
+if __name__ == "__main__":
+    while True:
+        user_query = input("\nWhat do you want to know about the IPC sections?\n\n")
+        if user_query.lower() in ["exit", "quit"]:
+            print("Goodbye!")
+            break
+
+        print("\n📜 Legal Response:\n")
+        print(ask(user_query))
